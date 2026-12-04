@@ -11,7 +11,7 @@
 # custom CA).
 
 export OCC_INPUT_DIRECTORY="${OCC_INPUT_DIRECTORY:-$HOME/.local/state/openclaw-enterprise/rhoai}"
-export FORK_CHECKOUT="${FORK_CHECKOUT:-$HOME/go/src/github.com/openclaw/oce-rhds-fork}"
+export FORK_CHECKOUT="${FORK_CHECKOUT:-$HOME/go/src/github.com/openclaw/openclaw-enterprise}"
 
 # Console host: prefer the Route on the cluster, fall back to the prepared
 # console-route.yaml input.

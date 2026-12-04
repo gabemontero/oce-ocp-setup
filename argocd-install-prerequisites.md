@@ -11,7 +11,7 @@ Only two checkouts are needed:
 | Directory | Role | Used for |
 | --- | --- | --- |
 | `oce-ocp-setup` (this repo) | GitOps layer + our scripts | `scripts/bootstrap-argocd`, offline tests, `install-oce-argocd.sh`, `occ-env.sh` |
-| `~/go/src/github.com/openclaw/oce-rhds-fork` | The fork: `red-hat-data-services/openclaw-enterprise` | Everything in `deploy/rhoai/` — resolve-images, prepare-inputs, validate-installation, grant-tenant-access, build-occ, the `occ` binary, all deployment manifests, and the `deploy/helm/openclaw-enterprise` chart for the `oce` release. Its git history is also required: `resolve-images` runs `merge-base --is-ancestor` against the fork's `origin/main` to verify the published image's OCE commit lineage. |
+| `~/go/src/github.com/openclaw/openclaw-enterprise` | The fork: `red-hat-data-services/openclaw-enterprise` | Everything in `deploy/rhoai/` — resolve-images, prepare-inputs, validate-installation, grant-tenant-access, build-occ, the `occ` binary, all deployment manifests, and the `deploy/helm/openclaw-enterprise` chart for the `oce` release. Its git history is also required: `resolve-images` runs `merge-base --is-ancestor` against the fork's `origin/main` to verify the published image's OCE commit lineage. |
 
 The other peer checkouts from earlier experiments
 (`oce-main-checkout`, `oce-release-54bfa7fc`, `oce-release-9c648d98`,
@@ -93,7 +93,7 @@ deploy/rhoai/scripts/build-occ
 | --- | --- | --- |
 | `OCC_INPUT_DIRECTORY` | `~/.local/state/openclaw-enterprise/rhoai` | Private inputs: kubeconfig, passwords, rendered values, secrets. Created mode 700 |
 | `OCE_SETUP_CHECKOUT` | script's directory | This repository |
-| `FORK_CHECKOUT` | `~/go/src/github.com/openclaw/oce-rhds-fork` | The fork clone |
+| `FORK_CHECKOUT` | `~/go/src/github.com/openclaw/openclaw-enterprise` | The fork clone |
 | `OCE_CHECKOUT` | `$FORK_CHECKOUT` | Checkout for chart/CLI/lineage checks |
 | `OCC_ADMIN_EMAIL` | `gmontero@redhat.com` | Console bootstrap admin |
 
@@ -334,7 +334,7 @@ This is the first-run signal that new images landed (observed
 2026-12-03, `f0fbcba55`). Refresh before resuming:
 
 ```bash
-cd ~/go/src/github.com/openclaw/oce-rhds-fork && git fetch origin main
+cd ~/go/src/github.com/openclaw/openclaw-enterprise && git fetch origin main
 cd - && ./install-oce-argocd.sh --skip-bootstrap --skip-stages ...
 ```
 

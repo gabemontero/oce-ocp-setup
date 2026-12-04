@@ -35,7 +35,7 @@ set -euo pipefail
 
 export OCC_INPUT_DIRECTORY="${OCC_INPUT_DIRECTORY:-$HOME/.local/state/openclaw-enterprise/rhoai}"
 export OCE_SETUP_CHECKOUT="${OCE_SETUP_CHECKOUT:-$(cd "$(dirname "$0")" && pwd -P)}"
-export FORK_CHECKOUT="${FORK_CHECKOUT:-$HOME/go/src/github.com/openclaw/oce-rhds-fork}"
+export FORK_CHECKOUT="${FORK_CHECKOUT:-$HOME/go/src/github.com/openclaw/openclaw-enterprise}"
 export OCE_CHECKOUT="${OCE_CHECKOUT:-$FORK_CHECKOUT}"
 OCC_ADMIN_EMAIL="${OCC_ADMIN_EMAIL:-gmontero@redhat.com}"
 SKIP_BOOTSTRAP=false
