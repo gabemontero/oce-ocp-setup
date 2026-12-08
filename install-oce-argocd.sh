@@ -254,6 +254,15 @@ if [ -n "${CONTROLLER_IMAGE_OVERRIDE:-}" ]; then
   export CONTROLLER_IMAGE="$CONTROLLER_IMAGE_OVERRIDE"
   echo "Controller image override: $CONTROLLER_IMAGE"
 fi
+# Symmetric runtime override for a locally built runtime (for example a
+# carried OpenClaw pin). Keep controller and runtime from the SAME build so
+# their OpenClaw provenance matches; mixing makes the gateway unready.
+if [ -n "${RUNTIME_IMAGE_OVERRIDE:-}" ]; then
+  [[ "$RUNTIME_IMAGE_OVERRIDE" =~ @sha256:[a-f0-9]{64}$ ]] ||
+    { echo "RUNTIME_IMAGE_OVERRIDE must be an immutable @sha256 digest." >&2; exit 1; }
+  export RUNTIME_IMAGE="$RUNTIME_IMAGE_OVERRIDE"
+  echo "Runtime image override: $RUNTIME_IMAGE"
+fi
 echo "CONTROLLER_IMAGE=$CONTROLLER_IMAGE"
 echo "RUNTIME_IMAGE=$RUNTIME_IMAGE"
 
