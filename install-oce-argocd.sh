@@ -243,30 +243,47 @@ export PATH="/usr/bin:$PATH"
 cd "$FORK_CHECKOUT"
 deploy/rhoai/scripts/resolve-images
 source "$OCC_INPUT_DIRECTORY/images.env"
+# Opt-in override for a locally built controller (for example a fork fix
+# awaiting upstream). prepare-inputs consumes the exported CONTROLLER_IMAGE,
+# so this must be set before that stage runs. A locally built image carries no
+# io.openshell.harness.version label that resolve-images would verify, which is
+# why the published digests stay the default.
+if [ -n "${CONTROLLER_IMAGE_OVERRIDE:-}" ]; then
+  [[ "$CONTROLLER_IMAGE_OVERRIDE" =~ @sha256:[a-f0-9]{64}$ ]] ||
+    { echo "CONTROLLER_IMAGE_OVERRIDE must be an immutable @sha256 digest." >&2; exit 1; }
+  export CONTROLLER_IMAGE="$CONTROLLER_IMAGE_OVERRIDE"
+  echo "Controller image override: $CONTROLLER_IMAGE"
+fi
 echo "CONTROLLER_IMAGE=$CONTROLLER_IMAGE"
 echo "RUNTIME_IMAGE=$RUNTIME_IMAGE"
 
 # --- 6. OpenShell gateway Helm release (manual per the ownership table) --------
 cd "$FORK_CHECKOUT"
-curl -fsL https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v0.5.2/sandbox.yaml \
-  -o "$OCC_INPUT_DIRECTORY/agent-sandbox-v0.5.2.yaml"
-printf '%s  %s\n' 230ee446d6035f631577e1c6b857f6973a8f09a0a853675d3cc34ebfe47abd6b \
-  "$OCC_INPUT_DIRECTORY/agent-sandbox-v0.5.2.yaml" | sha256sum -c
-oc apply -f "$OCC_INPUT_DIRECTORY/agent-sandbox-v0.5.2.yaml" >/dev/null
+# Managed workspace mode is qualified only against agent-sandbox v1.0.3
+# (fork deploy/rhoai/README.md: do not pair managed mode with an older
+# controller).
+curl -fsL https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.3/sandbox.yaml \
+  -o "$OCC_INPUT_DIRECTORY/agent-sandbox-v1.0.3.yaml"
+printf '%s  %s\n' 725fafdabe6aac202a89dc57f1cfe0e2e92f3164c8c2bd343fffca52f7039d96 \
+  "$OCC_INPUT_DIRECTORY/agent-sandbox-v1.0.3.yaml" | sha256sum -c
+oc apply -f "$OCC_INPUT_DIRECTORY/agent-sandbox-v1.0.3.yaml" >/dev/null
 oc -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=5m
-# The 0.1.10 chart is packaged from the pinned midstream commit (the rhaiv
+# The 0.1.11 chart is packaged from the pinned midstream commit (the rhaiv
 # line carries chart changes absent from the upstream chart).
-export OPENSHELL_CHART_COMMIT=199442b7f89e2aed9ea6a2a636d46c061e77966e
-rm -f "$OCC_INPUT_DIRECTORY/openshell-charts/openshell-0.1.10.tgz"
-curl -fL "https://github.com/opendatahub-io/openshell/archive/${OPENSHELL_CHART_COMMIT}.tar.gz" \
+export OPENSHELL_CHART_COMMIT=c1f9051ee4cd026dde789db72a2da843db7f58f9
+rm -f "$OCC_INPUT_DIRECTORY/openshell-charts/openshell-0.1.11.tgz"
+# codeload DNS flakes transiently (observed 2026-12-07); retry so the run
+# self-heals instead of exiting mid-stage.
+curl -fL --retry 5 --retry-delay 5 --retry-all-errors \
+  "https://github.com/opendatahub-io/openshell/archive/${OPENSHELL_CHART_COMMIT}.tar.gz" \
   -o "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}.tar.gz"
-printf '%s  %s\n' a65a9e8c8cacc8e4f6354e6c108cd7ce6944bd1dc77c43fb8b3b259e93bca506 \
+printf '%s  %s\n' 92374b0a0c6bfbe05b9ccda2313fd346925c99873841be7a9753fc2a67674c01 \
   "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}.tar.gz" | sha256sum -c
 tar -xzf "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}.tar.gz" \
   -C "$OCC_INPUT_DIRECTORY" "openshell-${OPENSHELL_CHART_COMMIT}/deploy/helm/openshell"
-sed -i 's/^version: 0.0.0/version: 0.1.10/; s/^appVersion: "0.0.0"/appVersion: "0.1.10"/' \
+sed -i 's/^version: 0.0.0/version: 0.1.11/; s/^appVersion: "0.0.0"/appVersion: "0.1.11"/' \
   "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}/deploy/helm/openshell/Chart.yaml"
-yq -e '.version == "0.1.10" and .appVersion == "0.1.10"' \
+yq -e '.version == "0.1.11" and .appVersion == "0.1.11"' \
   "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}/deploy/helm/openshell/Chart.yaml" >/dev/null
 helm package "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}/deploy/helm/openshell" \
   --destination "$OCC_INPUT_DIRECTORY/openshell-charts" >/dev/null
@@ -310,7 +327,7 @@ spec:
           port: 8080
 EOF2
 helm upgrade --install openshell-gateway \
-  "$OCC_INPUT_DIRECTORY/openshell-charts/openshell-0.1.10.tgz" \
+  "$OCC_INPUT_DIRECTORY/openshell-charts/openshell-0.1.11.tgz" \
   --namespace openshell-system \
   -f deploy/rhoai/manifests/openshift/openshell-gateway-values.yaml \
   --wait --timeout 7m >/dev/null
@@ -442,6 +459,20 @@ yq -i '.drivers.sandbox.configuration.kubernetes.userNamespaces = false |
 yq -e '.drivers.sandbox.configuration.kubernetes.userNamespaces == false and
   (.sandboxNetworkPolicyCeiling | map(.id) | contains(["openclaw-model-egress"]))' \
   "$OCC_INPUT_DIRECTORY/installation.yaml" >/dev/null
+# Credential Proxy selection (410ad07cc4): staged credential delivery needs
+# drivers.credential_proxy. Without it every model-Source deployment fails with
+# "The selected Sandbox and Credential Proxy have no qualified staged
+# credential enforcement." The bundled OpenShell proxy shares the Sandbox ID;
+# the pre-upgrade installation-check hook validates this selection.
+export SANDBOX_DRIVER_ID
+SANDBOX_DRIVER_ID="$(yq -r '.drivers.sandbox.id' "$OCC_INPUT_DIRECTORY/installation.yaml")"
+[ -n "$SANDBOX_DRIVER_ID" ] && [ "$SANDBOX_DRIVER_ID" != "null" ] ||
+  { echo "Installation has no drivers.sandbox.id after the fragment merge." >&2; exit 1; }
+yq -i '.drivers.credential_proxy = {"id": strenv(SANDBOX_DRIVER_ID), "implementation": "openshell"}' \
+  "$OCC_INPUT_DIRECTORY/installation.yaml"
+yq -e '.drivers.credential_proxy.id == strenv(SANDBOX_DRIVER_ID) and
+  .drivers.credential_proxy.implementation == "openshell"' \
+  "$OCC_INPUT_DIRECTORY/installation.yaml" >/dev/null
 # Old recipe finding #6: validate-installation and build-occ import workspace
 # modules — a fresh fork checkout without pnpm install fails mid-run with a
 # confusing ERR_MODULE_NOT_FOUND. Fail fast with the remedy instead.
@@ -470,6 +501,17 @@ for spec in \
     --dry-run=client -o yaml | oc apply -f - >/dev/null
 done
 yq -i '.worker.maxAttempts = 30 | .worker.leaseDurationMs = 30000' "$OCC_INPUT_DIRECTORY/values.yaml"
+# The initialization Job is a helm hook, but `helm template` renders it into
+# the dry-run apply below — and a Job left on the cluster by a previous
+# install/upgrade (completed or failed) makes that server-side dry-run try to
+# PATCH it, which Kubernetes rejects (spec.template is immutable). Delete it
+# unconditionally BEFORE the dry-run; helm's before-hook-creation policy
+# recreates it on every install/upgrade (observed 2026-12-07).
+oc -n openclaw-system delete job oce-initialization --ignore-not-found --wait=false
+for i in $(seq 1 20); do
+  oc -n openclaw-system get job oce-initialization >/dev/null 2>&1 || break
+  sleep 3
+done
 helm template oce "$FORK_CHECKOUT/deploy/helm/openclaw-enterprise" \
   --namespace openclaw-system -f "$OCC_INPUT_DIRECTORY/values.yaml" \
   > "$OCC_INPUT_DIRECTORY/oce-rendered.yaml"
@@ -477,16 +519,9 @@ helm template oce "$FORK_CHECKOUT/deploy/helm/openclaw-enterprise" \
 # not exist until helm creates it, so tolerate those objects in dry-run.
 yq eval-all 'select(.metadata.namespace == null)' "$OCC_INPUT_DIRECTORY/oce-rendered.yaml" \
   | oc -n openclaw-system apply --dry-run=server -f - >/dev/null
-# A stale initialization Job blocks a fresh install after helm uninstall
-# (hooks survive uninstall — the old recipe's --clean deleted it for this
-# reason). With no oce release present, any existing Job is stale: remove it.
-if ! helm -n openclaw-system list -q 2>/dev/null | grep -qx oce; then
-  oc -n openclaw-system delete job oce-initialization --ignore-not-found --wait=false
-  for i in $(seq 1 20); do
-    oc -n openclaw-system get job oce-initialization >/dev/null 2>&1 || break
-    sleep 3
-  done
-fi
+# (The initialization Job cleanup moved above the helm template dry-run: the
+# dry-run itself patches the rendered hook Job and fails on the immutable
+# template whenever a previous run left the Job on the cluster.)
 # Bootstrap starts reconciling the default Namespace the moment the worker
 # comes up DURING the helm install, and the f0fbcba55 runtime's convergence
 # budget is ~28 seconds (observed 2026-12-03: work items go permanent ~28s
@@ -568,9 +603,38 @@ export ENVOY_SERVICE="occ-gateway-$(printf '%s' 'openclaw-system/oce-agent-gatew
 export PRIVATE_GATEWAY_HOST="$ENVOY_SERVICE.envoy-gateway-system.svc.$CLUSTER_DNS_DOMAIN"
 yq -i '.gatewayRouting.enabled = true |
   .gatewayRouting.gatewayClassName = "eg" |
-  .gatewayRouting.apiKeySecretName = "occ-private-gateway-key" |
-  .gatewayRouting.hostname = strenv(PRIVATE_GATEWAY_HOST)' \
+  # Renamed upstream (410ad07cc4 batch): gatewayRouting.apiKeySecretName is
+  # obsolete; the chart now requires gatewayRouting.private.apiKeySecretName.
+  .gatewayRouting.private.apiKeySecretName = "occ-private-gateway-key" |
+  .gatewayRouting.private.hostname = strenv(PRIVATE_GATEWAY_HOST)' \
   "$OCC_INPUT_DIRECTORY/values.yaml"
+# Patch the Installation BEFORE the routing helm upgrade: the new controller's
+# pre-upgrade installation-check Job (410ad07cc4) validates the Installation
+# Secret on the cluster, and with gatewayRouting.enabled=true it REFUSES an
+# explicit network.gatewayClients ("Gateway routing derives the Envoy gateway
+# client peer"). The old order (upgrade first, patch after) fails the hook.
+export POD_NETWORK_CIDR="$(oc get network.config.openshift.io cluster \
+  -o jsonpath='{.spec.clusterNetwork[0].cidr}')"
+# 410ad07cc4: gatewayRouting must NOT appear in the Installation at all
+# (CHART_LISTENER_MISMATCH — "Configure gatewayRouting in Helm, including
+# when disabled"). Only the network cleanup and proxy CIDRs belong here.
+yq -i 'del(.drivers.compute.configuration.gatewayRouting) |
+  del(.drivers.compute.configuration.network.gatewayClients) |
+  .drivers.compute.configuration.network.gatewayTrustedProxyCidrs = [strenv(POD_NETWORK_CIDR)]' \
+  "$OCC_INPUT_DIRECTORY/installation.yaml"
+# No standalone validate-installation here: the tool composes the Installation
+# without the chart's OCC_CHART_GATEWAY_ROUTING env, so with routing enabled
+# it wrongly demands network.gatewayClients (410ad07cc4 derives the client
+# peer from chart routing instead). The pre-upgrade installation-check hook is
+# the authoritative validation for this state.
+oc -n openclaw-system create secret generic occ-installation-startup \
+  --from-file=installation.yaml="$OCC_INPUT_DIRECTORY/installation.yaml" \
+  --dry-run=client -o json | jq '{data:.data}' | \
+  oc -n openclaw-system patch secret occ-installation-startup --type=merge --patch-file=/dev/stdin
+# A hook job left Failed by an aborted upgrade blocks the next one: helm tries
+# to patch it and Kubernetes rejects the immutable template. Delete it first;
+# the hook's before-hook-creation policy recreates it (observed 2026-12-07).
+oc -n openclaw-system delete job oce-initialization --ignore-not-found >/dev/null 2>&1
 helm upgrade --install oce "$FORK_CHECKOUT/deploy/helm/openclaw-enterprise" \
   --namespace openclaw-system -f "$OCC_INPUT_DIRECTORY/values.yaml" \
   --wait --timeout 7m >/dev/null
@@ -583,19 +647,6 @@ oc -n envoy-gateway-system create rolebinding eg-private-dataplane-nonroot \
   --role=eg-nonroot-v2 --serviceaccount="envoy-gateway-system:$ENVOY_SA" \
   --dry-run=client -o yaml | oc apply -f - >/dev/null
 oc -n envoy-gateway-system rollout status deployment/"$ENVOY_DEPLOY" --timeout=3m
-export POD_NETWORK_CIDR="$(oc get network.config.openshift.io cluster \
-  -o jsonpath='{.spec.clusterNetwork[0].cidr}')"
-yq -i '.drivers.compute.configuration.gatewayRouting = {
-  "gatewayName":"oce-agent-gateways","gatewayNamespace":"openclaw-system",
-  "envoyNamespace":"envoy-gateway-system","hostname":strenv(PRIVATE_GATEWAY_HOST)} |
-  del(.drivers.compute.configuration.network.gatewayClients) |
-  .drivers.compute.configuration.network.gatewayTrustedProxyCidrs = [strenv(POD_NETWORK_CIDR)]' \
-  "$OCC_INPUT_DIRECTORY/installation.yaml"
-deploy/rhoai/scripts/validate-installation "$OCC_INPUT_DIRECTORY/installation.yaml" >/dev/null
-oc -n openclaw-system create secret generic occ-installation-startup \
-  --from-file=installation.yaml="$OCC_INPUT_DIRECTORY/installation.yaml" \
-  --dry-run=client -o json | jq '{data:.data}' | \
-  oc -n openclaw-system patch secret occ-installation-startup --type=merge --patch-file=/dev/stdin
 oc -n openclaw-system rollout restart deployment/openclaw-enterprise-api deployment/openclaw-enterprise-worker
 oc -n openclaw-system rollout status deployment/openclaw-enterprise-api --timeout=4m
 oc -n openclaw-system rollout status deployment/openclaw-enterprise-worker --timeout=4m

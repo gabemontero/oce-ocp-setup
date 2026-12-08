@@ -189,6 +189,8 @@ old `openshift-test` directory once the recipe flow is retired.
 
 ## Known state (2026-12-02)
 
+> Superseded by [2026-12-07: dedicated Agents work end to end](#2026-12-07-dedicated-agents-work-end-to-end-410ad07cc). Kept as history.
+
 - The install is proven end to end with **zero interventions** on a fresh
   cluster (2026-12-02), and now includes **stage 11: private Agent
   routing** — the installation completes dedicated-Agent-ready (validated
@@ -382,3 +384,210 @@ does not own. The fork's main already fixed the base policy — when
 the GitHub pin moves past the managed-mode transition (check
 `manifests/openshift/overlays/stage/*/kustomization.yaml` refs vs
 `920dfe92`), remove the additive policy from the script.
+
+## 2026-12-07: dedicated Agents work end to end (410ad07cc)
+
+Summary: install, agent creation, deployment, and a real chat turn all
+completed on the managed runtime, without the Console at any step. This
+section is the current procedure; earlier sections stay as history.
+
+### Refresh the fork when quay publishes a new image
+
+New midstream image (`410ad07cc`, RH fork merge #81 — not an upstream
+commit). Refresh chain, in order:
+
+1. `git fetch upstream && git fetch midstream` in the primary clone, then
+   `git merge --ff-only midstream/main` on `main` (201 commits).
+2. `corepack pnpm install --frozen-lockfile` (a fast-forward leaves stale
+   node_modules that fail mid-run).
+3. Push `main` to origin. The repository-managed pre-push hook requires bun
+   at `.bun-version` (1.4.4): `curl -fsSL https://bun.sh/install | bash -s
+   bun-v1.4.4`, then put `~/.bun/bin` on PATH.
+4. Resume with `--skip-bootstrap`.
+
+### Install fixes that this image batch forced (all in the script)
+
+1. **Chart values rename**: `gatewayRouting.apiKeySecretName` and
+   `gatewayRouting.hostname` → `gatewayRouting.private.*` (`enabled` and
+   `gatewayClassName` stay top-level). Dry-render with `helm template`
+   before resuming if the chart moves again.
+2. **Installation schema**: with routing enabled, the pre-upgrade
+   `installation-check` hook refuses BOTH
+   `drivers.compute.configuration.gatewayRouting` (CHART_LISTENER_MISMATCH
+   — "Configure gatewayRouting in Helm") AND `network.gatewayClients` (the
+   Envoy client peer is derived). The routing stage deletes both and
+   patches the Installation Secret BEFORE the helm upgrade; the hook
+   validates the Secret on the cluster.
+3. **Validator gap**: `validate-installation` composes without the chart's
+   `OCC_CHART_GATEWAY_ROUTING` env, so in the routing-enabled state it
+   wrongly demands `gatewayClients`. The routing stage relies on the
+   pre-upgrade hook instead.
+4. **Hook Job vs dry-run**: `helm template` renders the
+   `oce-initialization` hook Job, and the OCC stage's server-side dry-run
+   `oc apply` PATCHES any Job left by a previous run — Kubernetes rejects
+   the immutable Job template. The Job is deleted unconditionally before
+   the dry-run (helm's before-hook-creation recreates it), with a second
+   guard before the routing upgrade. Recovery from a mid-routing failure:
+   delete the Job, fix the Installation, patch the Secret, re-run
+   `--skip-bootstrap` — `--clean` is not needed.
+5. **codeload flake**: the OpenShell chart tarball curl now retries
+   (`--retry 5 --retry-all-errors`).
+
+### Agent prerequisites (the flow the scripts automate)
+
+1. **Credential Source** for the model key. The Console lists none until
+   one exists ("no matching credential sources are readable").
+   `occ credential-source create --file <json>` with
+   `{name, type: "static", config: {provider_preset: "openai"}, secret}`.
+2. **Harness auth must be `credential_source`**, not `api_key` — the
+   OpenShell sandbox refuses Secret-backed env
+   (`SANDBOX_SECRET_ENVIRONMENT_UNSUPPORTED`), so an API-key binding fails
+   at deployment.
+3. **`drivers.credential_proxy` is required**:
+   `{id: <sandbox id>, implementation: openshell}`. Without it every
+   deployment fails with "The selected Sandbox and Credential Proxy have no
+   qualified staged credential enforcement". Restart BOTH API and worker
+   after the Installation change.
+4. **Gateway SCC grant**: the Console does not apply the runbook's
+   "Admit the Agent Gateway" step, and the grant must target the
+   deployment's real ServiceAccount `gateway-<hash>`, not `gateway`.
+5. **Rotated model key** appears as model probe `AUTHENTICATION_FAILED` /
+   `401 invalid_api_key`; fix with `occ credential-source update <id>
+   --file <json with {secret}>` (no redeploy needed beyond a new deploy).
+6. **Managed `/sandbox` trusted ancestor** (fork fix, see below): without
+   it the agent deploys and goes active but every chat turn fails with
+   "State directory /sandbox is group-writable without sticky protection".
+
+Transient `AGENT_GATEWAY_UNAVAILABLE` during gateway ReplicaSet swaps is
+retryable; `REVISION_ALREADY_ACTIVE` means the revision went live. The
+Console requires Stop before redeploying an active Agent bound to a managed
+Source; `install-oce-agent-argocd.sh` does this automatically.
+
+### The managed `/sandbox` fix (fork image)
+
+Managed mode mounts the workspace claim at `/sandbox`; the kubelet makes
+that volume root fsGroup-writable (2775 root:fsGroup). The OpenClaw node
+refuses to host sessions when the node state directory has a group-writable
+ancestor without sticky protection, and the sandbox user cannot chmod the
+platform-owned root. Fork fix `fix/managed-sandbox-trusted-ancestors`
+(`071012f229`) passes
+`OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS=["/sandbox"]` for
+`ManagedOpenShellSandbox`.
+
+Prebuilt image:
+`quay.io/gabemontero/oce-controller@sha256:4efca9656be004dc1a22f56e59f5077480a04b6672b10c177c1d05c143a4db83`.
+Rebuild from the fork checkout:
+
+```bash
+podman build -f Dockerfile --target runtime \
+  --build-arg NODE_BASE_IMAGE=docker.io/library/node:24-bookworm \
+  -t quay.io/gabemontero/oce-controller:<tag> .
+podman push quay.io/gabemontero/oce-controller:<tag>
+skopeo inspect docker://quay.io/gabemontero/oce-controller:<tag> | jq -r .Digest
+```
+
+Use the skopeo REMOTE digest (podman's local digest differs). Deploy it with
+`CONTROLLER_IMAGE_OVERRIDE=quay.io/...@sha256:...` on a fresh install, or by
+setting `images.controller` in the input values and running `helm upgrade`
+(delete a stale `oce-initialization` Job first). A locally built image has
+no `io.openshell.harness.version` label, which is why the published digests
+stay the default.
+
+### Scripts
+
+**`install-oce-argocd.sh`** (existing flow plus this batch):
+- selects `drivers.credential_proxy` after the Installation fragment merge
+- `CONTROLLER_IMAGE_OVERRIDE` (immutable `@sha256:` digest) replaces the
+  resolved controller image before `prepare-inputs`
+- retry on the chart tarball fetch
+
+**`grant-gateway-scc.sh [tenant-ns]`** — applies the Console-missed
+`oce-fixed-uid-1000` Role/RoleBinding to the deployment's real
+`gateway-<hash>` ServiceAccount. `RESTART_GATEWAY=1` also restarts a
+gateway stuck in FailedCreate backoff.
+
+**`chat-with-agent.sh`** — wraps the Agent HTTP chat API
+(`POST /agents/:agentId/chat`); no browser chat needed, service key kept off
+the command line:
+
+```bash
+./chat-with-agent.sh -m "Reply with a short greeting."        # one turn
+./chat-with-agent.sh -a gabe-agent                            # interactive; one conversation
+printf 'one\ntwo\n' | ./chat-with-agent.sh                   # piped turns, same label
+./chat-with-agent.sh -s -m "Count to five."                    # SSE stream
+./chat-with-agent.sh -r -m "hi"                                # raw completion JSON
+```
+
+`-a` accepts the Agent ID or exact name; `-u LABEL` continues a specific
+conversation. Without `-a`, `$OCC_AGENT` is used, else the first active
+Agent in the default namespace.
+
+**`install-oce-agent-argocd.sh`** — replaces the Console agent flow:
+
+```bash
+./install-oce-agent-argocd.sh [-a agent-name] [-k key-file] [agent-name] [key-file]
+```
+
+The model credential file is chosen by `-k PATH`, `CREDENTIAL_SECRET_FILE`,
+or the second positional argument (in that precedence); default
+`~/oce-secure/model-api-key`. Steps: ensure Credential Source; ensure the
+embedded proven Configuration; create/find the Agent
+(`executionMode: dedicated`, `harnessAuth.credential_source`); stop an
+active Agent; deploy while `grant-gateway-scc.sh` races the gateway
+Deployment so the SCC grant lands before the first FailedCreate; poll
+`occ agent deployment-status`; wait for the sandbox; smoke-test one chat
+turn (`SKIP_SMOKE_CHAT=1` to skip). IDs persist in
+`agent-argocd-state.env` in the input directory.
+
+**`inspect-sandbox.sh`** — diagnostic: process tree, node entrypoint wait
+state, setup env, node state dir, readiness port, supervisor relay errors.
+
+Verification status: install, Console flow, HTTP chat, and the SCC helper
+are proven live. `install-oce-agent-argocd.sh` is a first draft — syntax
+checked and its CLI shapes verified against the `occ` source, but not yet
+run end to end; validate it on the next fresh cluster.
+
+### Known limits and next steps
+
+- The midstream GitHub pin is still `920dfe92`, so the additive
+  `openshell-gateway-managed-supervisor-ingress` policy stays in the
+  script; remove it when the pin moves past managed mode.
+- The Console still misses the gateway SCC grant and the
+  `drivers.credential_proxy` selection; report both to the RH team.
+- The `/sandbox` trusted-ancestor fix should go upstream (needs an
+  integration test and a reference note).
+- Build a fresh-cluster zero-intervention run using both scripts.
+
+## 2026-12-08: daily bump (openshell 0.1.11 / agent-sandbox v1.0.3)
+
+New published images from midstream `ad501a75c2` (merge #85). Script pins
+now: OpenShell chart 0.1.11 (`c1f9051ee4cd026dde789db72a2da843db7f58f9`,
+sha256 `92374b0a…`) and **agent-sandbox v1.0.3** — the fork README requires
+v1.0.3 for managed mode ("do not pair the managed workspace mode with an
+older controller"). The `/sandbox` trusted-ancestor fix is part of this
+midstream batch, so the fork controller image is no longer required for
+chat; `drivers.credential_proxy` now ships in the fork's Installation
+fragment. Overlay pin unchanged (`920dfe92`).
+
+## 2026-12-08 (agent script + upstream chat blocker)
+
+Install hardening proven on a fresh cluster: zero interventions with
+OpenShell 0.1.11 and agent-sandbox v1.0.3. `install-oce-agent-argocd.sh`
+first run: credential source and Configuration created (the Agent body must
+carry BOTH `harnessAuth` and `credentialSources: [{sourceId}]` — fixed),
+deployment succeeded on the first try, and the SCC race worked.
+
+The smoke chat fails with `OpenSSL configuration error … fopen(/etc/pki/tls/
+openssl.cnf)` / node exit 13. This is openclaw/openclaw#215272: the runtime's
+pinned OpenClaw (`67f29364`) omits `/etc/pki` from the node-worker Landlock
+allowlist; upstream fixed it in #215284 (allowlist gains
+`/etc/pki/tls/openssl.cnf`, `openssl.d`, `fips_local.cnf`, and the
+crypto-policies include), already on OpenClaw `main`. The midstream carry
+(PR #86, openssl.cnf relocated to `/usr/local/lib` + `OPENSSL_CONF`) does not
+reach worker children — the worker env is capture-derived — and was never
+validated on a live turn. **Chat stays blocked until the midstream OpenClaw
+pin bumps and the runtime image rebuilds.** Then re-resolve images
+(`--skip-bootstrap`) and rerun the smoke chat.
+
+Script fix from this run: the stop-wait keys on `desiredRuntimeState`, not
+`.status` (a fresh Agent reports lifecycle `active` with no revision).
