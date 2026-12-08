@@ -278,9 +278,13 @@ fi
 GRANT_PID=$!
 
 echo "Deploying $AGENT_ID ..."
-# deploy may time out while the revision is still created; the status poll below
-# decides the outcome. Do not retry on timeout.
-occ agent deploy "$AGENT_ID" --timeout-seconds 600 >/dev/null 2>&1 || true
+# Surface a refusal instead of polling blindly: a deploy attempted while a Stop
+# is still settling is refused with no revision created (observed 2026-12-08).
+if ! deploy_output="$(occ agent deploy "$AGENT_ID" --timeout-seconds 600 2>&1)"; then
+  printf '%s\n' "$deploy_output" >&2
+  echo "Deploy was refused; status polling skipped. Fix the cause and rerun." >&2
+  exit 1
+fi
 
 deadline=$(( $(date +%s) + AGENT_DEPLOY_TIMEOUT_MINUTES * 60 ))
 final_status=pending
