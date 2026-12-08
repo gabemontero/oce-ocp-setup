@@ -591,3 +591,38 @@ pin bumps and the runtime image rebuilds.** Then re-resolve images
 
 Script fix from this run: the stop-wait keys on `desiredRuntimeState`, not
 `.status` (a fresh Agent reports lifecycle `active` with no revision).
+
+## 2026-12-08 (PoC): carried runtime and controller make chat work
+
+The new runtime (built from OpenClaw `67f29364` on the Hummingbird base)
+cannot run session turns out of the box. Three defects, fixed as carries on
+branch `carry/trust-sandbox-tmp`:
+
+1. **Node-worker Landlock allowlist** (openclaw/openclaw#215272, fixed
+   upstream in #215284): `/etc/pki` is absent, so worker startup dies at
+   OpenSSL init. The 12-07 midstream carry (PR #86, relocate config +
+   `OPENSSL_CONF`) does not reach worker children. Minimal carry: fourth
+   bridge patch `openclaw-landlock-openssl-paths.patch` (exact upstream
+   allowlist lines), wired into `deploy/runtime/Dockerfile` and the
+   provenance list. Runtime image
+   `quay.io/gabemontero/oce-runtime@sha256:8a2e7782cf13…` (pin unchanged).
+2. **Temp-root ancestor guard ignores the trust list**: the managed sandbox
+   `/tmp` is 0777 root-owned without sticky, so workspace transfer fails
+   ("No safe OpenClaw temp root"). Fix: node env sets
+   `OPENCLAW_INTERNAL_WORKER_TMPDIR=/opt/oce/managed/private/tmp` (0700,
+   created at launch); the dedicated gateway role also carries the trust
+   list. Controller image
+   `quay.io/gabemontero/oce-controller@sha256:e62cce32ea65…`.
+3. **Agent script**: create body needs `credentialSources: [{sourceId}]`;
+   stop-wait keys on `desiredRuntimeState`; deploy retries the 409
+   stop-settling conflict; refusals surface instead of blind polling.
+
+Deploying the pair in place is an **Installation** change: set
+`.drivers.compute.configuration.images.{gateway,agent}` to the runtime
+digest, patch `occ-installation-startup`, restart API and worker; set
+`images.controller` in values and `helm upgrade` for the controller. On a
+fresh cluster: `CONTROLLER_IMAGE_OVERRIDE=… RUNTIME_IMAGE_OVERRIDE=…
+./install-oce-argocd.sh`.
+
+Verification: agent deploys, gateway and sandbox 1/1, chat returns "Hi
+there!" and "I'm running as openai/gpt-6-luna".

@@ -1,0 +1,98 @@
+# OCE dedicated-agent chat fails on the Hummingbird runtime: findings and proposed fix
+
+Date: 2026-12-08. Author: gabemontero (investigation and PoC on a disposable
+OCP 4.22 cluster). Status: **PoC works** — dedicated agent deploys and holds a
+chat turn on locally carried images.
+
+## Summary
+
+On the 2026-12-08 published images (OCE `ad501a75c`, runtime built from
+OpenClaw `67f29364`, Hummingbird base), a dedicated OpenClaw agent deploys and
+goes `active`, but every chat turn fails with HTTP 500. Three layered defects
+prevent session turns on Red Hat-family runtimes. The first is fixed upstream
+but not yet in the pinned OpenClaw. The second and third are platform
+integration gaps on the OpenShell managed-sandbox layout.
+
+The PoC carries the upstream fix plus two small OCE-side changes and
+demonstrates a working turn.
+
+## Evidence chain
+
+### 1. Node-worker Landlock allowlist lacks `/etc/pki` (upstream #215272)
+
+`node worker failed with exit code 13: /usr/local/bin/node: OpenSSL
+configuration error … fopen(/etc/pki/tls/openssl.cnf, rb)` — every turn dies at
+OpenSSL init. Upstream openclaw/openclaw#215272 (triggered by `67f29364`),
+fixed in openclaw/openclaw#215284 by adding `/etc/pki/tls/openssl.cnf`,
+`openssl.d`, `fips_local.cnf`, and the crypto-policies include to
+`src/node-host/node-worker-filesystem.ts`.
+
+The 2026-12-07 midstream carry (`1cd0634b0f`, PR #86) relocates the config
+under `/usr/local/lib` and sets `OPENSSL_CONF`. That does **not** work: worker
+children receive a capture-derived environment, so `OPENSSL_CONF` never
+reaches them. Validated live: with the carry present, turns still die on
+`/etc/pki`.
+
+### 2. Temp-root ancestor guard rejects the managed sandbox roots
+
+With the OpenSSL fix in place, the next failure is
+`NodeWorkerWorkspaceTransferError … No safe OpenClaw temp root is available.
+Default root: … "/tmp" is group/world writable without sticky protection …
+State fallback "/sandbox/…/state": … "/sandbox" is group/world writable …`.
+
+- The managed sandbox exposes `/tmp` as `0777 root:root` (no sticky bit) and
+  `/sandbox` as `2775 root:fsGroup` (no sticky bit).
+- `assertSafeTempAncestors` rejects group/world-writable ancestors without
+  sticky protection and **does not consult `OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS`**
+  (only the separate temp-workspace admission uses that list), so trusting
+  `/tmp` or `/sandbox` has no effect on this path.
+
+### 3. The Gateway performs its own transfer verification
+
+The dedicated Gateway process resolves the same temp root for the node-worker
+workspace transfer. It needs the same environment as the node host; without
+it, the same error appears on the Gateway side.
+
+## Proposed solution
+
+Recommended combination (validated in the PoC):
+
+1. **Bump the OpenClaw pin** to a commit containing openclaw/openclaw#215284
+   (`94979f05` or later) and rebase the bridge patches in
+   `deploy/runtime/`. The pin bump also lets us drop the 12-07
+   `OPENSSL_CONF` relocation carry, which does not work for workers.
+   *Interim:* carry the upstream allowlist lines as a fourth bridge patch
+   (`deploy/runtime/openclaw-landlock-openssl-paths.patch`) while the pin
+   stays at `67f29364`.
+2. **Give the managed node host and Gateway a private temp root.** Set
+   `OPENCLAW_INTERNAL_WORKER_TMPDIR` to a `0700` directory under OCE's
+   private runtime root (`/opt/oce/managed/private/tmp`) for the managed
+   OpenShell topology. This needs no sandbox root changes. A stricter
+   alternative is to create `/tmp` with the sticky bit in the sandbox
+   (OpenShell ownership) or to make `assertSafeTempAncestors` consult the
+   trusted-ancestors list (upstream change, larger review surface).
+3. Keep the trust list on both node host and Gateway for consistency
+   (`["/sandbox","/tmp"]`); it is required for other node paths even though
+   it does not affect the temp-root guard.
+
+## PoC artifacts
+
+- Branch `carry/trust-sandbox-tmp` in gabemontero/openclaw-enterprise (based
+  on `ad501a75c2`): runtime bridge patch + provenance wiring; controller
+  temp-root and Gateway trust changes.
+- Runtime image:
+  `quay.io/gabemontero/oce-runtime@sha256:8a2e7782cf1369059c6b6e3046dba9e246c4430630cdbce1068cce1fe81a9d04`
+- Controller image:
+  `quay.io/gabemontero/oce-controller@sha256:e62cce32ea652d514f6623080b9c2e15093fde363fde0f9d1fd31cc1169c1bf2`
+- Verified: agent deploys, gateway and sandbox `1/1`, `POST /agents/<id>/chat`
+  returns `Hi there!` and `I'm running as openai/gpt-6-luna`.
+
+## Notes and limits
+
+- The bridge patch is a carry, not a fork of OpenClaw: it applies the exact
+  upstream diff and is recorded in the runtime provenance.
+- `/tmp` in the sandbox is world-writable; the private temp root avoids
+  relying on it. If OpenShell later creates `/tmp` with the sticky bit, the
+  workaround can be removed.
+- A pin bump requires rebasing all seven existing bridge patches; the PoC
+  keeps `67f29364` to limit scope.
