@@ -278,9 +278,19 @@ fi
 GRANT_PID=$!
 
 echo "Deploying $AGENT_ID ..."
-# Surface a refusal instead of polling blindly: a deploy attempted while a Stop
-# is still settling is refused with no revision created (observed 2026-12-08).
-if ! deploy_output="$(occ agent deploy "$AGENT_ID" --timeout-seconds 600 2>&1)"; then
+# A Stop that is still settling refuses the deploy (409 RESOURCE_CONFLICT,
+# "Complete Stop before deploying again") and creates no revision; desired
+# state flips to stopped before completion, so retry until the deadline.
+deploy_ok=0
+for _ in $(seq 1 20); do
+  if deploy_output="$(occ agent deploy "$AGENT_ID" --timeout-seconds 600 2>&1)"; then
+    deploy_ok=1
+    break
+  fi
+  grep -qE "RESOURCE_CONFLICT|Complete Stop before deploying again" <<<"$deploy_output" || break
+  sleep 15
+done
+if [ "$deploy_ok" -ne 1 ]; then
   printf '%s\n' "$deploy_output" >&2
   echo "Deploy was refused; status polling skipped. Fix the cause and rerun." >&2
   exit 1
