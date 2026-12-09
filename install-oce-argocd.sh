@@ -443,7 +443,8 @@ PY
 # ("service integration requires ... no operator namespace resources").
 # Delete the operator-mode keys before merging.
 yq -i 'del(.drivers.sandbox.configuration.gateway) |
-  del(.drivers.sandbox.configuration.sandboxNamePrefix)' \
+  del(.drivers.sandbox.configuration.sandboxNamePrefix) |
+  del(.drivers.sandbox.configuration.integrationMode)' \
   "$OCC_INPUT_DIRECTORY/installation.yaml"
 export OPEN_SHELL_FRAGMENT=deploy/rhoai/manifests/openshift/openshell-installation-fragment.yaml
 yq -i '. *= load(strenv(OPEN_SHELL_FRAGMENT))' "$OCC_INPUT_DIRECTORY/installation.yaml"
