@@ -115,3 +115,31 @@ source — the rebase problem this PoC avoided by carrying only the allowlist
 diff. When #8427 merges, syncs to midstream, and rebuilds the images, the
 OpenSSL bridge patch here can be dropped; the private-temp-root change should
 be re-evaluated against the new runtime before removal.
+
+## Carried images vs published images (as of 2026-12-09)
+
+Two different deltas matter; they moved differently.
+
+| Axis | Carried controller | Carried runtime |
+| --- | --- | --- |
+| OCE/OpenClaw source | `9cdcda8c49` + 5-file carry (+51/−1) | OpenClaw `67f29364` + allowlist patch |
+| Base image | Debian `node:24.22.1-bookworm` | Debian `node:24.22.1-bookworm` |
+
+- **Source delta is unchanged from the first PoC** and small: the controller
+  carry is the same five files it was against `ad501a75c2`; it simply tracks
+  the new published base (`9cdcda8c49`). The carried runtime was not rebuilt
+  because its OpenClaw pin already matches the published runtime.
+- **Base-image delta is the larger one and persisted all along**: the
+  published images are Konflux/Hummingbird (nodejs 24.23) builds; the carried
+  images are built from the repository's source Dockerfiles on Debian. This
+  is also why the PoC works: the OpenSSL `/etc/pki` failure is
+  Hummingbird-specific, so the allowlist patch is belt-and-braces on the
+  Debian build, while the private temp root is the load-bearing fix.
+- **What did shrink is the distance to the upstream fix**, not the images:
+  PR #91 confirms the analysis, and PR #8427 deletes three of the ten bridge
+  patches and regenerates the other six. After #8427 merges and the midstream
+  images rebuild, the runtime delta drops to zero and the controller carry
+  should reduce to the temp-root change, pending re-evaluation.
+- One script-level delta also disappeared: PR #91's `prepare-inputs` now
+  derives the full private Gateway hostname, so the install script's manual
+  derivation is redundant (its value matches).
