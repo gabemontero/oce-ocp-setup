@@ -96,3 +96,22 @@ Recommended combination (validated in the PoC):
   workaround can be removed.
 - A pin bump requires rebasing all seven existing bridge patches; the PoC
   keeps `67f29364` to limit scope.
+
+## Update 2026-12-09: the team has the same findings; the fix is queued
+
+`red-hat-data-services/openclaw-enterprise#91` (merged) independently confirms
+the central finding: "the live deployment proved the relocation does not reach
+the Landlock-confined workers it targeted… The real fix is the upstream
+Landlock allowlist change (openclaw/openclaw#215284), which the next
+`openclaw-source.json` bump will carry." It also fixes the short-hexni
+`WORKSPACE_NODE_PENDING` failure this investigation hit (prepare-inputs now
+writes the full private Gateway hostname) and documents the still-open
+suspended-Sandbox resume defect (openclaw-enterprise#8497).
+
+The pin bump is `openclaw/openclaw-enterprise#8427` ("build(runtime): bump
+openclaw to 94979f0583"), **still open**. It deletes three bridge patches now
+subsumed upstream and regenerates the six remaining patches against the new
+source — the rebase problem this PoC avoided by carrying only the allowlist
+diff. When #8427 merges, syncs to midstream, and rebuilds the images, the
+OpenSSL bridge patch here can be dropped; the private-temp-root change should
+be re-evaluated against the new runtime before removal.
