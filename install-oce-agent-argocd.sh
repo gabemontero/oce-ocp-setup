@@ -256,8 +256,11 @@ else
   else
     agent_file="$(mktemp -- "${TMPDIR:-/tmp}/occ-agent.XXXXXX")"
     trap 'rm -f -- "$agent_file"' EXIT
-    plugins_json="$([ -n "$RHDH_SOURCE_ID" ] &&
-      jq -cn --arg source "$RHDH_SOURCE_ID"         '{"occ-plugin:rhdh@1.1.0": {enabled: true, driverPolicy: {credentials: {account: $source}}}}' || true)"
+    # The selection pins the reviewed release: exactly releaseSha256 and the
+    # single account binding, checked against the deployed package.
+    rhdh_release_sha="$(sha256sum "$FORK_CHECKOUT/apps/controller/plugins/oce-rhdh/ai.openclaw.oce/release.json" 2>/dev/null | awk '{print $1}')"
+    plugins_json="$([ -n "$RHDH_SOURCE_ID" ] && [ -n "$rhdh_release_sha" ] &&
+      jq -cn --arg source "$RHDH_SOURCE_ID" --arg sha "$rhdh_release_sha" '{"occ-plugin:rhdh@1.1.0": {enabled: true, driverPolicy: {releaseSha256: $sha, credentials: {account: $source}}}}' || true)"
     jq -n --arg name "$AGENT_NAME" --arg config "$CONFIGURATION_ID" \
       --arg source "$CREDENTIAL_SOURCE_ID" --arg plugins "$plugins_json" '{
         name: $name,

@@ -26,12 +26,21 @@ SCC="oce-fixed-uid-1000"
 oc get scc "$SCC" >/dev/null 2>&1 ||
   { echo "SCC $SCC not found; is the OCE chart installed?" >&2; exit 1; }
 
-GW_DEPLOY="$(oc -n "$TENANT" get deployments -o name 2>/dev/null |
-  grep -E '/gateway-[a-z0-9]+$' | head -1 | sed 's|deployment.apps/||')"
-[ -n "$GW_DEPLOY" ] ||
+# Each revision renders its own gateway-<hash> Deployment with its own
+# ServiceAccount, so grant every one present: a revision-level gateway whose
+# SA is missed fails admission with FailedCreate. Idempotent.
+GW_DEPLOYS="$(oc -n "$TENANT" get deployments -o name 2>/dev/null |
+  grep -E '/gateway-[a-z0-9]+$' | sed 's|deployment.apps/||')"
+[ -n "$GW_DEPLOYS" ] ||
   { echo "No gateway-<hash> Deployment in $TENANT yet; deploy the Agent first." >&2; exit 1; }
-SA="$(oc -n "$TENANT" get deployment "$GW_DEPLOY" -o jsonpath='{.spec.template.spec.serviceAccountName}')"
-echo "tenant: $TENANT / deployment: $GW_DEPLOY / serviceaccount: $SA"
+SUBJECTS="["
+for d in $GW_DEPLOYS; do
+  sa="$(oc -n "$TENANT" get deployment "$d" -o jsonpath='{.spec.template.spec.serviceAccountName}')"
+  echo "tenant: $TENANT / deployment: $d / serviceaccount: $sa"
+  SUBJECTS="$SUBJECTS{\"kind\":\"ServiceAccount\",\"name\":\"$sa\",\"namespace\":\"$TENANT\"},"
+done
+SUBJECTS="${SUBJECTS%,}]"
+SA="$(oc -n "$TENANT" get deployment "$(printf '%s\n' "$GW_DEPLOYS" | head -1)" -o jsonpath='{.spec.template.spec.serviceAccountName}')"
 
 oc -n "$TENANT" apply -f - <<EOF
 apiVersion: rbac.authorization.k8s.io/v1
@@ -60,14 +69,19 @@ subjects:
     namespace: $TENANT
 EOF
 
+# Replace the single-subject RoleBinding with every gateway SA present.
+oc -n "$TENANT" patch rolebinding "$SCC" --type=merge -p "{\"subjects\":$SUBJECTS}"
+
 # A ReplicaSet that already failed admission retries on its own schedule; a
 # rollout restart clears its backoff so the next Pod starts promptly.
-if ! oc -n "$TENANT" get pods -l "app.kubernetes.io/name=$GW_DEPLOY" --no-headers 2>/dev/null |
-  grep -q Running; then
-  case "${RESTART_GATEWAY:-ask}" in
-    1|yes|true) oc -n "$TENANT" rollout restart deployment/"$GW_DEPLOY" ;;
-    0|no|false) : ;;
-    *) echo "Gateway pods are not Running; run with RESTART_GATEWAY=1 to restart them now." >&2 ;;
-  esac
-fi
+for d in $GW_DEPLOYS; do
+  if ! oc -n "$TENANT" get pods -l "app.kubernetes.io/name=$d" --no-headers 2>/dev/null |
+    grep -q Running; then
+    case "${RESTART_GATEWAY:-ask}" in
+      1|yes|true) oc -n "$TENANT" rollout restart deployment/"$d" ;;
+      0|no|false) : ;;
+      *) echo "Gateway pods for $d are not Running; run with RESTART_GATEWAY=1 to restart them now." >&2 ;;
+    esac
+  fi
+done
 echo "SCC grant ready for $SA in $TENANT."
