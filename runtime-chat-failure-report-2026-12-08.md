@@ -103,7 +103,7 @@ Recommended combination (validated in the PoC):
 the central finding: "the live deployment proved the relocation does not reach
 the Landlock-confined workers it targeted… The real fix is the upstream
 Landlock allowlist change (openclaw/openclaw#215284), which the next
-`openclaw-source.json` bump will carry." It also fixes the short-hexni
+`openclaw-source.json` bump will carry." It also fixes the short-hostname
 `WORKSPACE_NODE_PENDING` failure this investigation hit (prepare-inputs now
 writes the full private Gateway hostname) and documents the still-open
 suspended-Sandbox resume defect (openclaw-enterprise#8497).
