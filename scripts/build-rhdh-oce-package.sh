@@ -94,8 +94,8 @@ cat > "$out/ai.openclaw.oce/operations.json" <<EOF
 {
   "cliVersion": "1.1.0",
   "commands": {
-    "catalog query":     { "status": "rest", "operations": ["rhdh:catalog/queryEntities"] },
-    "catalog get":       { "status": "rest", "operations": ["rhdh:catalog/getEntityByName"] },
+    "catalog query": { "status": "rest", "operations": ["rhdh:catalog/queryEntities"] },
+    "catalog get": { "status": "rest", "operations": ["rhdh:catalog/getEntityByName"] },
     "catalog relations": { "status": "rest", "operations": ["rhdh:catalog/getEntityByName"] }
   },
   "operations": {
@@ -133,7 +133,11 @@ cat > "$out/ai.openclaw.oce/release.json" <<EOF
   "skill": "rhdh",
   "skillSha256": "$skill_sha",
   "operationsSha256": "$ops_sha",
-  "placement": { "harnessId": "openclaw", "mode": "dedicated", "computeImplementations": ["occ/kubernetes"] },
+  "placement": {
+    "harnessId": "openclaw",
+    "mode": "dedicated",
+    "computeImplementations": ["occ/kubernetes"]
+  },
   "capabilities": { "gateway": ["skill"], "harness": ["cli"] },
   "credentials": {
     "account": {
