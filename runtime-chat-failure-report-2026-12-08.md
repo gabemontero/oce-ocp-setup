@@ -143,3 +143,27 @@ Two different deltas matter; they moved differently.
 - One script-level delta also disappeared: PR #91's `prepare-inputs` now
   derives the full private Gateway hostname, so the install script's manual
   derivation is redundant (its value matches).
+
+## Verified state (2026-12-09): fresh cluster on the carried pair
+
+A complete fresh-cluster run now works with the carried images:
+
+- Install on midstream `9cdcda8c49` (PR #91 merged) with
+  `RUNTIME_IMAGE_OVERRIDE` set: clean completion.
+- Two bumps from the day, captured here so the next run avoids them:
+  the batch retired the legacy OpenShell integration (#7824) and a retained
+  `installation.yaml` carrying `integrationMode` fails validation
+  (`UNKNOWN_FIELD`); the deploy script now deletes that key with the other
+  retired operator-mode keys. And `CONTROLLER_IMAGE_OVERRIDE` must be passed
+  explicitly — the first run used the published controller and the carry was
+  applied post-install with a Helm values update.
+- Agent `gabe-agent` deployed, active, and holding chat turns
+  ("Hi! How can I help?", "I'm running openai/gpt-6-luna").
+- Verified image lineage: tenant gateway on the carried runtime
+  `sha256:8a2e7782…`; API and worker on the carried controller
+  `sha256:13fe4082…` (midstream `9cdcda8c49` plus the temp-root and
+  trust-list carries).
+
+This is the first end-to-end fresh-cluster validation of the PoC pair. The
+carries remain required until openclaw/openclaw-enterprise#8427 merges,
+syncs to midstream, and rebuilds the images.
