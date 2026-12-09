@@ -293,13 +293,17 @@ fi
 # --- 5. Deploy, granting the gateway SCC as soon as the Deployment appears ----
 # Granting before the first Pod creation avoids the FailedCreate backoff the
 # Console flow hits (the Console does not apply the runbook's SCC grant).
+# Keep granting for the whole deploy window: each revision renders its own
+# gateway-<hash> Deployment/ServiceAccount, and a missed one fails FailedCreate
+# and can push the revision past its convergence deadline (observed 2026-12-09).
+rm -f "$OCC_INPUT_DIRECTORY/grant.done"
 (
-  for _ in $(seq 1 240); do
+  for _ in $(seq 1 480); do
     if oc -n "$TENANT_K8S" get deployments -o name 2>/dev/null |
       grep -qE '/gateway-[a-z0-9]+$'; then
-      "$SCRIPT_DIR/grant-gateway-scc.sh" "$TENANT_K8S" || true
-      exit 0
+      "$SCRIPT_DIR/grant-gateway-scc.sh" "$TENANT_K8S" >/dev/null 2>&1 || true
     fi
+    [ -e "$OCC_INPUT_DIRECTORY/grant.done" ] && exit 0
     sleep 5
   done
 ) &
@@ -334,6 +338,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   esac
   sleep 10
 done
+touch "$OCC_INPUT_DIRECTORY/grant.done"
 wait "$GRANT_PID" 2>/dev/null || true
 
 if [ "$final_status" != "succeeded" ]; then
