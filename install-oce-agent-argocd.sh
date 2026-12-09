@@ -32,6 +32,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 AGENT_NAME="${AGENT_NAME:-}"
 CREDENTIAL_SECRET_FILE="${CREDENTIAL_SECRET_FILE:-}"
+RHDH_BASE_URL="${RHDH_BASE_URL:-}"
+RHDH_TOKEN_FILE="${RHDH_TOKEN_FILE:-}"
 SKIP_SMOKE_CHAT="${SKIP_SMOKE_CHAT:-0}"
 AGENT_DEPLOY_TIMEOUT_MINUTES="${AGENT_DEPLOY_TIMEOUT_MINUTES:-15}"
 
@@ -41,6 +43,9 @@ Usage: ./install-oce-agent-argocd.sh [-a agent-name] [-k key-file]
        [agent-name] [key-file]
 
   -a AGENT    Agent name (or AGENT_NAME; default gabe-agent)
+  -r URL      RHDH base URL; enables the oce-rhdh plugin binding
+              (also RHDH_BASE_URL)
+  -t FILE     RHDH backend token file (also RHDH_TOKEN_FILE)
   -k FILE     Model API key file (or CREDENTIAL_SECRET_FILE; the second
               positional argument also fills this). Default:
               ~/oce-secure/model-api-key
@@ -50,10 +55,12 @@ Other environment: CREDENTIAL_SOURCE_NAME, SKIP_SMOKE_CHAT=1,
 AGENT_DEPLOY_TIMEOUT_MINUTES.
 USAGE
 }
-while getopts "a:k:h" opt; do
+while getopts "a:k:r:t:h" opt; do
   case "$opt" in
     a) AGENT_NAME="$OPTARG" ;;
     k) CREDENTIAL_SECRET_FILE="$OPTARG" ;;
+    r) RHDH_BASE_URL="$OPTARG" ;;
+    t) RHDH_TOKEN_FILE="$OPTARG" ;;
     h) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
@@ -221,6 +228,22 @@ JSON
 fi
 write_state
 
+# --- 2b. RHDH plugin binding (optional) ----------------------------------------
+RHDH_SOURCE_ID=""
+if [ -n "$RHDH_BASE_URL" ] || [ -n "$RHDH_TOKEN_FILE" ]; then
+  [ -n "$RHDH_BASE_URL" ] && [ -n "$RHDH_TOKEN_FILE" ] ||
+    { echo "-r/--rhdh-url and -t/--rhdh-token-file must be given together." >&2; exit 2; }
+  RHDH_SOURCE_ID="$("$SCRIPT_DIR/setup-rhdh-plugin.sh" "$RHDH_BASE_URL" "$RHDH_TOKEN_FILE")"
+  echo "RHDH binding: source $RHDH_SOURCE_ID -> $RHDH_BASE_URL"
+  # The plugin package bakes its RHDH base URL; a different value needs a
+  # package regeneration and image rebuild (see the vendored generator).
+  baked="$(jq -r '.deployment.baseUrl' "$FORK_CHECKOUT/apps/controller/plugins/oce-rhdh/ai.openclaw.oce/operations.json" 2>/dev/null || true)"
+  if [ -n "$baked" ] && [ "$baked" != "$RHDH_BASE_URL" ]; then
+    echo "WARNING: the deployed plugin package targets $baked, not $RHDH_BASE_URL." >&2
+    echo "Regenerate with scripts/build-rhdh-oce-package.sh and rebuild both images." >&2
+  fi
+fi
+
 # --- 3. Agent ------------------------------------------------------------------
 if [ -n "$AGENT_ID" ] && occ agent get "$AGENT_ID" >/dev/null 2>&1; then
   echo "Agent: $AGENT_ID (reused)"
@@ -233,14 +256,16 @@ else
   else
     agent_file="$(mktemp -- "${TMPDIR:-/tmp}/occ-agent.XXXXXX")"
     trap 'rm -f -- "$agent_file"' EXIT
+    plugins_json="$([ -n "$RHDH_SOURCE_ID" ] &&
+      jq -cn --arg source "$RHDH_SOURCE_ID"         '{"occ-plugin:rhdh@1.1.0": {enabled: true, driverPolicy: {credentials: {account: $source}}}}' || true)"
     jq -n --arg name "$AGENT_NAME" --arg config "$CONFIGURATION_ID" \
-      --arg source "$CREDENTIAL_SOURCE_ID" '{
+      --arg source "$CREDENTIAL_SOURCE_ID" --arg plugins "$plugins_json" '{
         name: $name,
         configurationId: $config,
         executionMode: "dedicated",
         harnessAuth: {method: "credential_source", sourceId: $source},
         credentialSources: [{sourceId: $source}]
-      }' >"$agent_file"
+      } + (if $plugins != "" then {plugins: ($plugins | fromjson)} else {} end)' >"$agent_file"
     AGENT_ID="$(occ agent create --file "$agent_file" -o json | jq -er '.id')"
     rm -f -- "$agent_file"
     echo "Agent: $AGENT_ID (created)"
