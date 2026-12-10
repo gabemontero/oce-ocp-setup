@@ -277,22 +277,22 @@ printf '%s  %s\n' 725fafdabe6aac202a89dc57f1cfe0e2e92f3164c8c2bd343fffca52f7039d
   "$OCC_INPUT_DIRECTORY/agent-sandbox-v1.0.3.yaml" | sha256sum -c
 oc apply -f "$OCC_INPUT_DIRECTORY/agent-sandbox-v1.0.3.yaml" >/dev/null
 oc -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=5m
-# The 0.1.11 chart is packaged from the pinned midstream commit (the rhaiv
+# The 0.1.12 chart is packaged from the pinned midstream commit (the rhaiv
 # line carries chart changes absent from the upstream chart).
-export OPENSHELL_CHART_COMMIT=c1f9051ee4cd026dde789db72a2da843db7f58f9
-rm -f "$OCC_INPUT_DIRECTORY/openshell-charts/openshell-0.1.11.tgz"
+export OPENSHELL_CHART_COMMIT=87738c5489088065caed6e55fcd9b6f12e3665d0
+rm -f "$OCC_INPUT_DIRECTORY/openshell-charts/openshell-0.1.12.tgz"
 # codeload DNS flakes transiently (observed 2026-12-07); retry so the run
 # self-heals instead of exiting mid-stage.
 curl -fL --retry 5 --retry-delay 5 --retry-all-errors \
   "https://github.com/opendatahub-io/openshell/archive/${OPENSHELL_CHART_COMMIT}.tar.gz" \
   -o "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}.tar.gz"
-printf '%s  %s\n' 92374b0a0c6bfbe05b9ccda2313fd346925c99873841be7a9753fc2a67674c01 \
+printf '%s  %s\n' 81feda20cd03ad40a4dbe16886de235e583694d30cd97add66597bbeadfaf7c1 \
   "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}.tar.gz" | sha256sum -c
 tar -xzf "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}.tar.gz" \
   -C "$OCC_INPUT_DIRECTORY" "openshell-${OPENSHELL_CHART_COMMIT}/deploy/helm/openshell"
-sed -i 's/^version: 0.0.0/version: 0.1.11/; s/^appVersion: "0.0.0"/appVersion: "0.1.11"/' \
+sed -i 's/^version: 0.0.0/version: 0.1.12/; s/^appVersion: "0.0.0"/appVersion: "0.1.12"/' \
   "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}/deploy/helm/openshell/Chart.yaml"
-yq -e '.version == "0.1.11" and .appVersion == "0.1.11"' \
+yq -e '.version == "0.1.12" and .appVersion == "0.1.12"' \
   "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}/deploy/helm/openshell/Chart.yaml" >/dev/null
 helm package "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}/deploy/helm/openshell" \
   --destination "$OCC_INPUT_DIRECTORY/openshell-charts" >/dev/null
@@ -336,7 +336,7 @@ spec:
           port: 8080
 EOF2
 helm upgrade --install openshell-gateway \
-  "$OCC_INPUT_DIRECTORY/openshell-charts/openshell-0.1.11.tgz" \
+  "$OCC_INPUT_DIRECTORY/openshell-charts/openshell-0.1.12.tgz" \
   --namespace openshell-system \
   -f deploy/rhoai/manifests/openshift/openshell-gateway-values.yaml \
   --wait --timeout 7m >/dev/null
