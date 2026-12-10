@@ -66,6 +66,35 @@ else
   echo "Connection template: $TEMPLATE_ID (reused)" >&2
 fi
 
+# The plugin's egress must sit inside the Installation's network ceiling, and
+# a fresh prepare-inputs run regenerates the ceiling without it. Add the entry
+# when missing (Installation change: patch the startup Secret and restart both
+# control-plane pods, as the contract requires).
+CEILING_ID="rhdh-catalog-egress"
+INSTALLATION_FILE="$OCC_INPUT_DIRECTORY/installation.yaml"
+if [ "$(yq -o=json ".sandboxNetworkPolicyCeiling // []" "$INSTALLATION_FILE" |
+  jq -c --arg id "$CEILING_ID" --arg host "$HOST" \
+    '[.[] | select(.id == $id and .host == $host)] | length')" = "0" ]; then
+  yq -i ".sandboxNetworkPolicyCeiling = ((.sandboxNetworkPolicyCeiling // []) + [{
+    \"id\": \"$CEILING_ID\",
+    \"binary\": \"/usr/bin/curl\",
+    \"host\": \"$HOST\",
+    \"ports\": [{\"from\": 443, \"to\": 443}]
+  }])" "$INSTALLATION_FILE"
+  oc -n openclaw-system create secret generic occ-installation-startup \
+    --from-file=installation.yaml="$INSTALLATION_FILE" \
+    --dry-run=client -o json | jq '{data:.data}' | \
+    oc -n openclaw-system patch secret occ-installation-startup --type=merge --patch-file=/dev/stdin
+  oc -n openclaw-system rollout restart deployment/openclaw-enterprise-api deployment/openclaw-enterprise-worker >/dev/null
+  for _ in $(seq 1 60); do
+    [ "$(oc -n openclaw-system get deployment openclaw-enterprise-api -o jsonpath='{.status.readyReplicas}')" = "1" ] && break
+    sleep 10
+  done
+  echo "Network ceiling: added $CEILING_ID for $HOST (control plane restarted)" >&2
+else
+  echo "Network ceiling: $CEILING_ID present for $HOST" >&2
+fi
+
 SOURCE_NAME="rhdh-backend-token"
 SOURCE_ID="$(api GET "/namespaces/$OCC_NAMESPACE/credential-sources" |
   jq -r --arg name "$SOURCE_NAME" '[.data[]? | select(.name == $name)][0].id // empty')"
