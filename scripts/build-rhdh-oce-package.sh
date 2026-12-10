@@ -58,6 +58,15 @@ chmod 0755 "$out/bin/rhdh"
 install -m 0755 "$repo/scripts/rhdh-catalog" "$out/bin/rhdh-catalog"
 install -m 0755 "$repo/scripts/rhdh-publish" "$out/bin/rhdh-publish"
 
+# The harness exposes a managed CLI's credential-scoped wrapper from
+# <package>/commands/ on the worker PATH (runtime-entrypoints.ts requires
+# commands/<executable> to exist and be executable). The dispatcher resolves
+# its helpers beside itself, so ship all three there.
+install -d "$out/commands"
+install -m 0755 "$out/bin/rhdh" "$out/commands/rhdh"
+install -m 0755 "$repo/scripts/rhdh-catalog" "$out/commands/rhdh-catalog"
+install -m 0755 "$repo/scripts/rhdh-publish" "$out/commands/rhdh-publish"
+
 # --- skill: the repository's three docs inlined into one document ---------------
 {
   sed -n '1,3p' "$repo/skills/rhdh/SKILL.md"   # frontmatter
