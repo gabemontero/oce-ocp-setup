@@ -59,11 +59,48 @@ install -m 0755 "$repo/scripts/rhdh-catalog" "$out/bin/rhdh-catalog"
 install -m 0755 "$repo/scripts/rhdh-publish" "$out/bin/rhdh-publish"
 
 # The harness exposes a managed CLI's credential-scoped wrapper from
-# <package>/commands/ on the worker PATH (runtime-entrypoints.ts requires
-# commands/<executable> to exist and be executable). The dispatcher resolves
-# its helpers beside itself, so ship all three there.
+# <package>/commands/ on the worker PATH. That wrapper is the placeholder
+# consumer (same contract as the Google connector): it reads the reviewed
+# release, resolves its single credential environment from
+# OPENCLAW_WORKER_TOOL_DATA -> cliCredentialPlaceholders, validates the
+# OpenShell resolve placeholder, and execs the dispatcher with the env set.
 install -d "$out/commands"
-install -m 0755 "$out/bin/rhdh" "$out/commands/rhdh"
+cat > "$out/commands/rhdh" <<'WRAPPER'
+#!/usr/local/bin/node
+// Provisioned by the OCE harness: the reviewed release owns one fixed
+// credential environment name; the placeholder is swapped by the sandbox
+// credential middleware on the wire.
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = __dirname;
+const release = JSON.parse(fs.readFileSync(path.join(dir, "..", "ai.openclaw.oce", "release.json")));
+const env = Object.values(release.credentials)[0].delivery.env;
+const dispatcher = path.join(dir, "rhdh-dispatch");
+delete process.env[env];
+try {
+  const data = JSON.parse(process.env.OPENCLAW_WORKER_TOOL_DATA ?? "{}");
+  delete process.env.OPENCLAW_WORKER_TOOL_DATA;
+  const binding = JSON.parse(data.cliCredentialPlaceholders ?? "{}")[env];
+  if (binding !== undefined) {
+    const match =
+      typeof binding.placeholder === "string" &&
+      /^openshell:resolve:env:s[0-9a-f]{64}_([A-Z][A-Z0-9_]*)$/.exec(binding.placeholder);
+    if (!match || match[1] !== binding.providerKey) {
+      throw new Error();
+    }
+    process.env[env] = binding.placeholder;
+  }
+} catch {
+  process.stderr.write("Invalid managed CLI credential placeholder.\n");
+  process.exit(2);
+}
+require("node:child_process").execFileSync(dispatcher, process.argv.slice(2), {
+  stdio: "inherit",
+  env: process.env,
+});
+WRAPPER
+chmod 0755 "$out/commands/rhdh"
+install -m 0755 "$out/bin/rhdh" "$out/commands/rhdh-dispatch"
 install -m 0755 "$repo/scripts/rhdh-catalog" "$out/commands/rhdh-catalog"
 install -m 0755 "$repo/scripts/rhdh-publish" "$out/commands/rhdh-publish"
 
@@ -76,6 +113,11 @@ install -m 0755 "$repo/scripts/rhdh-publish" "$out/commands/rhdh-publish"
   printf '\n---\n\n# Publishing through Git\n\n'
   sed -n '3,$p' "$repo/skills/rhdh/GIT.md"
 } > "$out/skills/rhdh/SKILL.md"
+# The worker PATH exposes the credential wrapper `rhdh`; the raw helper names
+# are not on PATH. Align the documented invocations with the wrapper.
+sed -i -e 's/\brhdh-catalog /rhdh catalog /g' -e 's/\brhdh-publish /rhdh publish /g' \
+  -e 's/`rhdh-catalog`/`rhdh catalog`/g' -e 's/`rhdh-publish`/`rhdh publish`/g' \
+  "$out/skills/rhdh/SKILL.md"
 
 # --- plugin manifest -------------------------------------------------------------
 cat > "$out/plugin.json" <<'EOF'
