@@ -147,12 +147,9 @@ cat > "$out/ai.openclaw.oce/release.json" <<EOF
     "mode": "dedicated",
     "computeImplementations": ["occ/kubernetes"]
   },
-  "capabilities": { "gateway": ["skill"], "harness": ["cli"] },
   "credentials": {
     "account": {
       "label": "RHDH backend token",
-      "issuer": "https://$base_host",
-      "tokenEndpoint": "https://$base_host/api/token",
       "delivery": { "role": "harness", "env": "RHDH_TOKEN", "presentation": "bearer" }
     }
   },
